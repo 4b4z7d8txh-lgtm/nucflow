@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NucFlow — Nuclear New-Build Workflow &amp; Project Database</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NucFlow</h1>
+      <div class="sub">Nuclear new-build mechanical &amp; equipment installation — workflow mapping &amp; project database</div>
+    </div>
+    <select id="project-select" title="Active project"></select>
+  </header>
+  <nav id="nav">
+    <button data-tab="dashboard" class="active">Dashboard</button>
+    <button data-tab="builder">Workflow builder</button>
+    <button data-tab="map">Workflow map</button>
+    <button data-tab="data">Data input</button>
+    <button data-tab="versions">Configuration control</button>
+  </nav>
+  <main>
+    <section id="tab-dashboard"></section>
+    <section id="tab-builder" class="hidden"></section>
+    <section id="tab-map" class="hidden"></section>
+    <section id="tab-data" class="hidden"></section>
+    <section id="tab-versions" class="hidden"></section>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

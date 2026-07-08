@@ -1,0 +1,7 @@
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+migrations/*.sql
+!migrations/demo_npp_unit_1_v001.sql
