@@ -58,7 +58,11 @@ def project_conn(slug: str) -> sqlite3.Connection:
     path = project_db_path(slug)
     if not path.exists():
         raise FileNotFoundError(f"Project database not found: {path}")
-    return _configure(sqlite3.connect(path))
+    conn = _configure(sqlite3.connect(path))
+    # Additive upgrade for databases generated before the blockers feature.
+    from .schema_gen import _ENTITY_DDL
+    conn.executescript(_ENTITY_DDL["blockers"])
+    return conn
 
 
 def new_project_conn(slug: str) -> sqlite3.Connection:

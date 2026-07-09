@@ -210,9 +210,39 @@ def commissioning_kpis(conn: sqlite3.Connection, definition: dict) -> dict:
     }
 
 
+def blocker_kpis(conn: sqlite3.Connection) -> dict:
+    """Blocked-item overview: how many items are blocked, and for which
+    reasons / at which lifecycle stages."""
+    totals = conn.execute(
+        "SELECT COUNT(*) AS open_blockers, COUNT(DISTINCT tag_number) AS blocked_tags "
+        "FROM blockers WHERE status='open'").fetchone()
+    by_reason = [dict(r) for r in conn.execute(
+        "SELECT reason_category, COUNT(*) AS count, "
+        "COUNT(DISTINCT tag_number) AS tags FROM blockers WHERE status='open' "
+        "GROUP BY reason_category ORDER BY count DESC")]
+    by_state = [dict(r) for r in conn.execute(
+        "SELECT state, COUNT(DISTINCT tag_number) AS tags FROM blockers "
+        "WHERE status='open' GROUP BY state ORDER BY tags DESC")]
+    cleared = conn.execute(
+        "SELECT COUNT(*) FROM blockers WHERE status='cleared'").fetchone()[0]
+    return {"open_blockers": totals["open_blockers"],
+            "blocked_tags": totals["blocked_tags"],
+            "cleared_blockers": cleared,
+            "by_reason": by_reason, "by_state": by_state}
+
+
 def alerts(conn: sqlite3.Connection, definition: dict) -> list[dict]:
     """Exception reporting: overdue hold points, safety-class delays, slippage."""
     out = []
+    for r in conn.execute(
+            "SELECT b.tag_number, b.state, b.reason_category, t.safety_class "
+            "FROM blockers b JOIN tag_register t USING (tag_number) "
+            "WHERE b.status='open' ORDER BY t.safety_class LIMIT 50"):
+        out.append({
+            "severity": "high" if r["safety_class"] in ("SC1", "SC2") else "medium",
+            "type": "blocked_item", "tag_number": r["tag_number"],
+            "message": f"Blocked at '{r['state']}' — {r['reason_category']} "
+                       f"({r['safety_class']})"})
     for r in conn.execute(
             "SELECT h.tag_number, h.description, t.safety_class "
             "FROM hold_points h JOIN tag_register t USING (tag_number) "

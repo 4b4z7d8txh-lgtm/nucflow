@@ -112,6 +112,19 @@ REPORTING_CADENCES = ["daily", "weekly", "monthly"]
 
 SAFETY_CLASSES = ["SC1", "SC2", "SC3", "NNS"]  # NNS = non-nuclear safety
 
+# Reason taxonomy for per-item blockers, so the dashboard can aggregate
+# "how many items are blocked and why".
+BLOCKER_REASONS = [
+    {"id": "design_documentation", "name": "Design / documentation missing"},
+    {"id": "material_delivery", "name": "Material / equipment delivery"},
+    {"id": "predecessor_work", "name": "Predecessor work incomplete"},
+    {"id": "resources_labour", "name": "Resources / labour availability"},
+    {"id": "quality_ncr", "name": "Quality issue / open NCR"},
+    {"id": "hold_point_release", "name": "Awaiting hold point release"},
+    {"id": "site_access", "name": "Site / area access"},
+    {"id": "other", "name": "Other"},
+]
+
 
 def option_catalog() -> dict:
     """Full catalog served to the wizard frontend."""
@@ -129,4 +142,5 @@ def option_catalog() -> dict:
         "qa_regimes": QA_REGIMES,
         "reporting_cadences": REPORTING_CADENCES,
         "safety_classes": SAFETY_CLASSES,
+        "blocker_reasons": BLOCKER_REASONS,
     }

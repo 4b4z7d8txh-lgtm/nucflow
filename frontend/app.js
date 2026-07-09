@@ -68,7 +68,12 @@ async function loadProjects(selectId) {
 
 function render(tab) {
   ({ dashboard: renderDashboard, builder: renderBuilder, map: renderMap,
-     data: renderData, versions: renderVersions }[tab])();
+     flow: renderFlow, data: renderData, versions: renderVersions }[tab])();
+}
+
+function gotoFlow(tagNumber) {
+  state.flowTag = tagNumber;
+  $('#nav button[data-tab="flow"]').click();
 }
 
 function needProject(root) {
@@ -89,6 +94,7 @@ function needProject(root) {
 async function renderDashboard() {
   const root = $("#tab-dashboard");
   if (!state.projectId) return needProject(root);
+  if (!state.options) state.options = await api("/api/options");
   const d = await api(`/api/projects/${state.projectId}/kpi/dashboard`);
   const sc = d.schedule_cost;
   root.replaceChildren(
@@ -97,6 +103,10 @@ async function renderDashboard() {
       tile("Schedule Performance Index", sc.spi ?? "—", spiDelta(sc.spi)),
       tile("Cost Performance Index", sc.cpi ?? "—", spiDelta(sc.cpi)),
       tile("Equipment tags", String(d.progress.total_tags)),
+      tile("Blocked items", String(d.blockers.blocked_tags),
+           d.blockers.blocked_tags
+             ? { text: `${d.blockers.open_blockers} open blockers`, cls: "bad" }
+             : { text: "nothing blocked", cls: "good" }),
       tile("Open alerts", String(d.alerts.length),
            d.alerts.length ? { text: "needs attention", cls: "bad" } : null),
       tile("Hold point closure", d.quality_safety.hold_point_closure_pct != null
@@ -106,6 +116,8 @@ async function renderDashboard() {
       chartCard("Progress by system (weighted roll-up — click to drill down)",
                 (c) => systemBars(c, d.progress.systems)),
       chartCard("Tags by lifecycle state", (c) => stateBars(c, d.state_distribution)),
+      chartCard("Blocked items by reason (open blockers)",
+                (c) => blockerBars(c, d.blockers)),
       kpiTablesCard(d)),
     el("div", { class: "card" },
       el("h2", {}, `Alerts & exceptions (${d.alerts.length})`),
@@ -300,6 +312,22 @@ function systemBars(holder, systems) {
     label: `${s.kks_code} — ${s.name}`, value: s.progress_pct,
     extra: `${s.tag_count} tags · ${s.budgeted_hours} budgeted hrs`, kks: s.kks_code,
   })), { onClick: (it) => drillDown(it.kks) });
+}
+
+function blockerBars(holder, blockers) {
+  if (!blockers.by_reason.length) {
+    holder.append(el("p", { class: "muted" }, "No open blockers — nothing is stuck."));
+    return;
+  }
+  const items = blockers.by_reason.map((r) => ({
+    label: reasonName(r.reason_category), value: r.tags,
+    extra: `${r.count} open blocker(s)`,
+  }));
+  const max = Math.max(...items.map((i) => i.value), 1);
+  hBars(holder, items, { unit: "", max });
+  holder.append(el("p", { class: "muted", style: "margin:6px 0 0" },
+    "Bar length = number of blocked items per reason. Stage-level detail is " +
+    "in the Item flow tab."));
 }
 
 function stateBars(holder, dist) {
@@ -565,6 +593,265 @@ async function renderMap() {
       } }, "Download migration SQL")));
 }
 
+/* ------------------------------------------------------------ item flow */
+
+/* Serpentine flowchart of lifecycle stages. Status is never color-alone:
+   each node carries an icon (✓ done, ▶ in progress, ○ not started) and
+   blocked nodes add a ⚠ badge. */
+function snakeFlow(container, nodes, { cols = 4, onClick } = {}) {
+  const NW = 205, NH = 64, HG = 34, VG = 34, PAD = 6;
+  const rows = Math.ceil(nodes.length / cols);
+  const W = cols * NW + (cols - 1) * HG + PAD * 2;
+  const H = rows * NH + (rows - 1) * VG + PAD * 2;
+  const svg = el2("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
+                           "aria-label": "Lifecycle flowchart" });
+  const styles = {
+    complete: { border: css("--status-good"), icon: "✓", wash: 0.10 },
+    in_progress: { border: css("--accent"), icon: "▶", wash: 0.14 },
+    not_started: { border: css("--baseline"), icon: "○", wash: 0 },
+  };
+  const pos = (i) => {
+    const row = Math.floor(i / cols);
+    let col = i % cols;
+    if (row % 2 === 1) col = cols - 1 - col;   // serpentine
+    return { x: PAD + col * (NW + HG), y: PAD + row * (NH + VG), row };
+  };
+  const arrow = (x1, y1, x2, y2) => {
+    svg.append(mkline(x1, y1, x2, y2, css("--baseline"), 1.5));
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    const ax = x2 - 7 * Math.cos(ang), ay = y2 - 7 * Math.sin(ang);
+    svg.append(el2("path", {
+      d: `M${x2},${y2} L${ax + 4 * Math.sin(ang)},${ay - 4 * Math.cos(ang)} ` +
+         `L${ax - 4 * Math.sin(ang)},${ay + 4 * Math.cos(ang)} Z`,
+      fill: css("--baseline") }));
+  };
+  nodes.forEach((n, i) => {
+    const { x, y, row } = pos(i);
+    const st = styles[n.status] || styles.not_started;
+    const border = n.blocked ? css("--status-critical") : st.border;
+    if (st.wash)
+      svg.append(el2("rect", { x, y, width: NW, height: NH, rx: 10,
+        fill: st.border, opacity: st.wash }));
+    svg.append(el2("rect", { x, y, width: NW, height: NH, rx: 10, fill: "none",
+      stroke: border, "stroke-width": n.status === "in_progress" || n.blocked ? 2 : 1.2 }));
+    const ink = n.status === "not_started" ? css("--muted") : css("--ink");
+    const icon = mktext(x + 12, y + 20, st.icon, "start",
+                        n.blocked ? css("--status-critical") : border, 12);
+    svg.append(icon);
+    const title = mktext(x + 28, y + 20,
+      n.label.length > 26 ? n.label.slice(0, 25) + "…" : n.label,
+      "start", ink, 10.5);
+    title.setAttribute("font-weight", "600");
+    svg.append(title);
+    if (n.line1) svg.append(mktext(x + 12, y + 38, n.line1, "start", css("--ink-2"), 9.5));
+    if (n.line2) svg.append(mktext(x + 12, y + 53, n.line2, "start",
+      n.blocked ? css("--status-critical") : css("--muted"), 9.5));
+    if (n.blocked)
+      svg.append(mktext(x + NW - 12, y + 20, "⚠", "end", css("--status-critical"), 12));
+    if (onClick) {
+      const hit = el2("rect", { x, y, width: NW, height: NH, rx: 10,
+        fill: "transparent", style: "cursor:pointer" });
+      hit.addEventListener("click", () => onClick(n));
+      hit.addEventListener("pointerenter", () => hit.setAttribute("fill", "rgba(128,128,128,0.08)"));
+      hit.addEventListener("pointerleave", () => hit.setAttribute("fill", "transparent"));
+      svg.append(hit);
+    }
+    if (i < nodes.length - 1) {
+      const nx = pos(i + 1);
+      if (nx.row === row) {
+        if (row % 2 === 0) arrow(x + NW, y + NH / 2, nx.x, y + NH / 2);
+        else arrow(x, y + NH / 2, nx.x + NW, y + NH / 2);
+      } else {
+        arrow(x + NW / 2, y + NH, x + NW / 2, nx.y);
+      }
+    }
+  });
+  container.append(svg);
+}
+
+const shortDate = (ts) => (ts ? ts.slice(0, 10) : null);
+const reasonName = (id) => {
+  const r = (state.options?.blocker_reasons || []).find((x) => x.id === id);
+  return r ? r.name : id;
+};
+
+async function renderFlow() {
+  const root = $("#tab-flow");
+  if (!state.projectId) return needProject(root);
+  if (!state.options) state.options = await api("/api/options");
+  const pid = state.projectId;
+  const tags = await api(`/api/projects/${pid}/entities/tag_register?limit=1000`);
+  const msg = el("div", {});
+
+  // --- item selector + per-item flowchart
+  const picker = el("input", { type: "text", list: "tag-list",
+    placeholder: "type or pick a tag number…", value: state.flowTag || "" });
+  const itemHolder = el("div", {});
+  const showItem = async () => {
+    const tag = picker.value.trim();
+    if (!tag) return;
+    state.flowTag = tag;
+    let tl;
+    try { tl = await api(`/api/projects/${pid}/tags/${encodeURIComponent(tag)}/timeline`); }
+    catch (err) {
+      itemHolder.replaceChildren(el("div", { class: "msg err" }, err.message));
+      return;
+    }
+    itemHolder.replaceChildren(itemFlowCard(tl, pid, showItem));
+  };
+  picker.addEventListener("change", showItem);
+
+  root.replaceChildren(msg,
+    el("div", { class: "card" },
+      el("h2", {}, "Item lifecycle flowchart"),
+      el("p", { class: "muted" },
+        "Pick a tag to see its complete flow with stage status and dates. " +
+        "✓ complete · ▶ in progress · ○ not started · ⚠ blocked."),
+      el("div", { style: "display:flex; gap:8px; max-width:480px" }, picker,
+        el("button", { class: "primary", onclick: showItem }, "Show")),
+      el("datalist", { id: "tag-list" },
+        tags.map((t) => el("option", { value: t.tag_number },
+                           `${t.equipment_class} · ${t.kks_code}`))),
+      itemHolder),
+    el("div", { class: "card" },
+      el("h2", {}, "Project flow — items per stage"),
+      el("p", { class: "muted" },
+        "Click a stage to list the items currently at it and the items past it."),
+      await projectFlowBlock(pid)));
+  if (state.flowTag) await showItem();
+}
+
+function itemFlowCard(tl, pid, refresh) {
+  const t = tl.tag;
+  const nodes = tl.steps.map((s) => {
+    let line1 = "—", line2 = "";
+    if (s.started_at) {
+      line1 = s.finished_at
+        ? `${shortDate(s.started_at)} → ${shortDate(s.finished_at)}`
+        : `since ${shortDate(s.started_at)}`;
+    }
+    if (s.state === "installation_in_progress" && s.status === "in_progress"
+        && t.install_pct) line1 += ` · ${t.install_pct}%`;
+    const hpOpen = s.hold_points.filter((h) => h.status !== "released").length;
+    const parts = [];
+    if (hpOpen) parts.push(`${hpOpen} hold pt open`);
+    if (s.blockers.length)
+      parts.push(`blocked: ${reasonName(s.blockers[0].reason_category)}`);
+    line2 = parts.join(" · ");
+    return { id: s.state, label: s.label, status: s.status,
+             blocked: s.blockers.length > 0, line1, line2 };
+  });
+  const wrap = el("div", {});
+  const head = el("p", { style: "margin:14px 0 8px" },
+    el("strong", {}, t.tag_number), `  ${t.equipment_class} · ${t.kks_code} · `,
+    el("span", { class: "pill" }, t.safety_class),
+    t.description ? `  ${t.description}` : "");
+  const flowBox = el("div", { class: "workflow-map" });
+  snakeFlow(flowBox, nodes, { cols: 4 });
+  wrap.append(head, flowBox, blockerPanel(tl, pid, refresh));
+  return wrap;
+}
+
+function blockerPanel(tl, pid, refresh) {
+  const t = tl.tag;
+  const panel = el("div", {});
+  panel.append(el("h3", {}, `Blockers (${tl.open_blockers.length} open)`));
+  if (tl.open_blockers.length) {
+    panel.append(el("div", { class: "table-wrap" }, el("table", { class: "data" },
+      el("thead", {}, el("tr", {}, ["Stage", "Reason", "Description",
+        "Raised by", "Raised", ""].map((h) => el("th", {}, h)))),
+      el("tbody", {}, tl.open_blockers.map((b) => el("tr", {},
+        el("td", {}, b.state),
+        el("td", {}, reasonName(b.reason_category)),
+        el("td", {}, b.description || ""),
+        el("td", {}, b.raised_by),
+        el("td", {}, shortDate(b.raised_date) || ""),
+        el("td", {}, el("button", { class: "ghost", onclick: async (e) => {
+          const actor = prompt("Cleared by (for audit trail):", "pm");
+          if (!actor) return;
+          e.target.disabled = true;
+          await api(`/api/projects/${pid}/blockers/${b.id}`,
+                    { method: "PATCH", body: { actor } });
+          refresh();
+        } }, "Clear"))))))));
+  }
+  const reasonSel = el("select", {},
+    (state.options?.blocker_reasons || []).map((r) =>
+      el("option", { value: r.id }, r.name)));
+  const desc = el("input", { type: "text", placeholder: "description (what exactly is blocking?)" });
+  panel.append(el("div", { style: "display:flex; gap:8px; margin-top:10px; flex-wrap:wrap" },
+    reasonSel, desc,
+    el("button", { class: "ghost", onclick: async (e) => {
+      const actor = prompt("Raised by (project manager):", "pm");
+      if (!actor) return;
+      e.target.disabled = true;
+      await api(`/api/projects/${pid}/tags/${encodeURIComponent(t.tag_number)}/blockers`,
+        { method: "POST", body: { reason_category: reasonSel.value,
+                                  description: desc.value, actor } });
+      refresh();
+    } }, "Report blocker at current stage")));
+  return panel;
+}
+
+async function projectFlowBlock(pid) {
+  const flow = await api(`/api/projects/${pid}/flow`);
+  const wrap = el("div", {});
+  const detail = el("div", {});
+  const nodes = flow.stages.map((s) => ({
+    id: s.state, label: s.label,
+    status: s.at > 0 ? "in_progress" : s.completed > 0 ? "complete" : "not_started",
+    blocked: s.blocked > 0,
+    line1: `${s.at} here · ${s.completed} past`,
+    line2: s.blocked ? `${s.blocked} blocked` : "",
+  }));
+  const flowBox = el("div", { class: "workflow-map" });
+  snakeFlow(flowBox, nodes, { cols: 4, onClick: async (n) => {
+    const occ = await api(`/api/projects/${pid}/flow/${n.id}/tags`);
+    const tagLink = (r) => el("a", { href: "#", onclick: (e) => {
+      e.preventDefault(); gotoFlow(r.tag_number);
+    } }, r.tag_number);
+    detail.replaceChildren(
+      el("h3", {}, `${n.label} — ${occ.in_progress.length} at this stage, ` +
+                   `${occ.completed.length} past it`),
+      el("div", { class: "grid cols-2" },
+        el("div", {},
+          el("h3", {}, "At this stage now"),
+          occ.in_progress.length ? el("div", { class: "table-wrap" },
+            el("table", { class: "data" },
+              el("thead", {}, el("tr", {}, ["Tag", "Class", "Safety", "Since",
+                "Blocker"].map((h) => el("th", {}, h)))),
+              el("tbody", {}, occ.in_progress.map((r) => el("tr", {},
+                el("td", {}, tagLink(r)),
+                el("td", {}, r.equipment_class),
+                el("td", {}, r.safety_class),
+                el("td", {}, shortDate(r.entered_at) || "—"),
+                el("td", {}, r.blockers.length
+                  ? el("span", { style: `color:${css("--status-critical")}` },
+                       "⚠ " + reasonName(r.blockers[0].reason_category))
+                  : "—"))))))
+            : el("p", { class: "muted" }, "None.")),
+        el("div", {},
+          el("h3", {}, "Completed this stage"),
+          occ.completed.length ? el("div", { class: "table-wrap" },
+            el("table", { class: "data" },
+              el("thead", {}, el("tr", {}, ["Tag", "Class", "Completed",
+                "Now at"].map((h) => el("th", {}, h)))),
+              el("tbody", {}, occ.completed.map((r) => el("tr", {},
+                el("td", {}, tagLink(r)),
+                el("td", {}, r.equipment_class),
+                el("td", {}, shortDate(r.completed_at) || "—"),
+                el("td", {}, el("span", { class: "pill state" }, r.current_state)))))))
+            : el("p", { class: "muted" }, "None."))));
+    detail.scrollIntoView({ behavior: "smooth" });
+  } });
+  wrap.append(
+    el("p", { class: "muted" },
+      `${flow.total_tags} tags total · ${flow.not_started.count} not started` +
+      (flow.not_started.blocked ? ` (${flow.not_started.blocked} blocked)` : "")),
+    flowBox, detail);
+  return wrap;
+}
+
 /* ------------------------------------------------------------ data input */
 
 async function renderData() {
@@ -584,7 +871,9 @@ async function renderData() {
     const idx = states.indexOf(t.current_state);
     const next = states[idx + 1];
     return el("tr", {},
-      el("td", {}, t.tag_number),
+      el("td", {}, el("a", { href: "#", title: "Open item flowchart",
+        onclick: (e) => { e.preventDefault(); gotoFlow(t.tag_number); } },
+        t.tag_number)),
       el("td", {}, t.equipment_class),
       el("td", {}, t.kks_code),
       el("td", {}, el("span", { class: "pill" }, t.safety_class)),

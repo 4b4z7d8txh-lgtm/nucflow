@@ -90,6 +90,21 @@ CREATE TABLE IF NOT EXISTS hold_points (
 CREATE INDEX IF NOT EXISTS idx_hp_tag ON hold_points(tag_number);
 CREATE INDEX IF NOT EXISTS idx_hp_status ON hold_points(status);
 
+CREATE TABLE IF NOT EXISTS blockers (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    tag_number      TEXT NOT NULL REFERENCES tag_register(tag_number),
+    state           TEXT NOT NULL,
+    reason_category TEXT NOT NULL,
+    description     TEXT,
+    raised_by       TEXT NOT NULL,
+    raised_date     TEXT DEFAULT (datetime('now')),
+    status          TEXT DEFAULT 'open' CHECK (status IN ('open','cleared')),
+    cleared_by      TEXT,
+    cleared_date    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_block_tag ON blockers(tag_number);
+CREATE INDEX IF NOT EXISTS idx_block_status ON blockers(status);
+
 CREATE TABLE IF NOT EXISTS kpi_snapshots (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     snapshot_date TEXT NOT NULL,

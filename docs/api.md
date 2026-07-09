@@ -62,6 +62,21 @@ Insertable entities: `wbs_register`, `system_register`, `documents`,
 `testing`, `commissioning`, `kpi_snapshots` — each restricted to the
 project's workflow scope and a per-entity column whitelist.
 
+## Item flow & blockers
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/projects/{id}/tags/{tag}/timeline` | Per-item flowchart data: every lifecycle stage with status (`complete` / `in_progress` / `not_started`), start/end timestamps from the transition audit trail, hold points and open blockers per stage |
+| `GET /api/projects/{id}/flow` | Overall flowchart data: per-stage counts of items at it, past it, and blocked there |
+| `GET /api/projects/{id}/flow/{state}/tags` | Stage occupancy: `in_progress` items (entry date + blockers) and `completed` items (completion date + current state) |
+| `POST /api/projects/{id}/tags/{tag}/blockers` | Record a blocker at the item's current stage: `{"reason_category": …, "description": …, "actor": …}`. Reason must be one of the taxonomy ids from `GET /api/options` (`blocker_reasons`) |
+| `PATCH /api/projects/{id}/blockers/{blocker_id}` | Clear a blocker: `{"actor": …}` (409 if already cleared) |
+| `GET /api/projects/{id}/entities/blockers` | Raw blocker rows including cleared history |
+
+The dashboard payload (`/kpi/dashboard`) includes a `blockers` section:
+`open_blockers`, `blocked_tags`, `cleared_blockers`, `by_reason`, `by_state` —
+and open blockers appear in `alerts` (HIGH severity for SC1/SC2 items).
+
 ## Dashboard / KPIs
 
 | Method & path | Purpose |

@@ -262,6 +262,200 @@ def update_hold_point(project_id: int, hold_point_id: int, status: str,
     return {"id": hold_point_id, "status": status}
 
 
+# ---------------------------------------------------------------- blockers
+
+def raise_blocker(project_id: int, tag_number: str, reason_category: str,
+                  description: str, actor: str) -> dict:
+    """Record why an item cannot advance from its current lifecycle step."""
+    from .config_options import BLOCKER_REASONS
+    if reason_category not in {r["id"] for r in BLOCKER_REASONS}:
+        raise ServiceError(f"Unknown blocker reason: '{reason_category}'")
+    p, definition, conn = project_context(project_id)
+    try:
+        row = conn.execute(
+            "SELECT current_state FROM tag_register WHERE tag_number=?",
+            (tag_number,)).fetchone()
+        if row is None:
+            raise ServiceError(f"Tag '{tag_number}' not found", 404)
+        state = row["current_state"] or "not_started"
+        cur = conn.execute(
+            "INSERT INTO blockers (tag_number, state, reason_category, "
+            "description, raised_by) VALUES (?,?,?,?,?)",
+            (tag_number, state, reason_category, description, actor))
+        db.audit(conn, actor, "raise_blocker", "blockers", str(cur.lastrowid),
+                 f"{tag_number} at {state}: {reason_category}")
+        conn.commit()
+        return {"id": cur.lastrowid, "tag_number": tag_number, "state": state,
+                "reason_category": reason_category, "status": "open"}
+    finally:
+        conn.close()
+
+
+def clear_blocker(project_id: int, blocker_id: int, actor: str) -> dict:
+    p, definition, conn = project_context(project_id)
+    try:
+        row = conn.execute("SELECT status FROM blockers WHERE id=?",
+                           (blocker_id,)).fetchone()
+        if row is None:
+            raise ServiceError("Blocker not found", 404)
+        if row["status"] == "cleared":
+            raise ServiceError("Blocker is already cleared", 409)
+        conn.execute(
+            "UPDATE blockers SET status='cleared', cleared_by=?, "
+            "cleared_date=datetime('now') WHERE id=?", (actor, blocker_id))
+        db.audit(conn, actor, "clear_blocker", "blockers", str(blocker_id), "")
+        conn.commit()
+    finally:
+        conn.close()
+    return {"id": blocker_id, "status": "cleared"}
+
+
+# ---------------------------------------------------------------- item flow
+
+def tag_timeline(project_id: int, tag_number: str) -> dict:
+    """Complete lifecycle flowchart for one item: every applicable stage with
+    status (complete / in_progress / not_started), start/end dates from the
+    transition audit trail, plus hold points and open blockers per stage."""
+    p, definition, conn = project_context(project_id)
+    try:
+        tag = conn.execute(
+            "SELECT tag_number, kks_code, equipment_class, safety_class, "
+            "description, current_state, install_pct FROM tag_register "
+            "WHERE tag_number=?", (tag_number,)).fetchone()
+        if tag is None:
+            raise ServiceError(f"Tag '{tag_number}' not found", 404)
+        states = definition["lifecycle_states"]
+        entered = {}  # state -> (date, actor, evidence) of transition INTO it
+        for r in conn.execute(
+                "SELECT to_state, transitioned_at, actor, evidence_doc "
+                "FROM state_transitions WHERE tag_number=? "
+                "ORDER BY transitioned_at, id", (tag_number,)):
+            entered.setdefault(r["to_state"],
+                               (r["transitioned_at"], r["actor"], r["evidence_doc"]))
+        hold_points = {}
+        for r in conn.execute(
+                "SELECT state_gate, hold_type, status, description "
+                "FROM hold_points WHERE tag_number=?", (tag_number,)):
+            hold_points.setdefault(r["state_gate"], []).append(dict(r))
+        open_blockers = [dict(r) for r in conn.execute(
+            "SELECT id, state, reason_category, description, raised_by, "
+            "raised_date FROM blockers WHERE tag_number=? AND status='open'",
+            (tag_number,))]
+
+        cur_idx = states.index(tag["current_state"]) \
+            if tag["current_state"] in states else -1
+        labels = dict((sid, name) for sid, name, _ in sm.LIFECYCLE_STATES)
+        steps = []
+        for i, sid in enumerate(states):
+            start = entered.get(sid)
+            nxt = entered.get(states[i + 1]) if i + 1 < len(states) else None
+            status = ("complete" if i < cur_idx
+                      else "in_progress" if i == cur_idx else "not_started")
+            steps.append({
+                "state": sid,
+                "label": labels.get(sid, sid),
+                "status": status,
+                "started_at": start[0] if start else None,
+                "started_by": start[1] if start else None,
+                "evidence_doc": start[2] if start else None,
+                "finished_at": nxt[0] if (nxt and status == "complete") else None,
+                "hold_points": hold_points.get(sid, []),
+                "blockers": [b for b in open_blockers if b["state"] == sid],
+            })
+        return {"tag": dict(tag), "steps": steps,
+                "open_blockers": open_blockers}
+    finally:
+        conn.close()
+
+
+def flow_summary(project_id: int) -> dict:
+    """Overall project flowchart: per lifecycle stage, how many items are
+    currently at it, have completed it, and are blocked there."""
+    p, definition, conn = project_context(project_id)
+    try:
+        states = definition["lifecycle_states"]
+        idx = {s: i for i, s in enumerate(states)}
+        at = [0] * len(states)
+        completed = [0] * len(states)
+        not_started = 0
+        for r in conn.execute(
+                "SELECT current_state, COUNT(*) AS n FROM tag_register "
+                "GROUP BY current_state"):
+            i = idx.get(r["current_state"])
+            if i is None:
+                not_started += r["n"]
+                continue
+            at[i] += r["n"]
+            for j in range(i):
+                completed[j] += r["n"]
+        blocked = {s: 0 for s in states}
+        blocked["not_started"] = 0
+        for r in conn.execute(
+                "SELECT b.state, COUNT(DISTINCT b.tag_number) AS n FROM blockers b "
+                "WHERE b.status='open' GROUP BY b.state"):
+            if r["state"] in blocked:
+                blocked[r["state"]] += r["n"]
+        labels = dict((sid, name) for sid, name, _ in sm.LIFECYCLE_STATES)
+        total = conn.execute("SELECT COUNT(*) FROM tag_register").fetchone()[0]
+        return {
+            "total_tags": total,
+            "not_started": {"count": not_started,
+                            "blocked": blocked["not_started"]},
+            "stages": [{
+                "state": s, "label": labels.get(s, s),
+                "at": at[i], "completed": completed[i], "blocked": blocked[s],
+            } for i, s in enumerate(states)],
+        }
+    finally:
+        conn.close()
+
+
+def stage_tags(project_id: int, state: str) -> dict:
+    """Occupancy of one stage: items currently at it (with open blockers)
+    and items that have completed it (with the date they moved on)."""
+    p, definition, conn = project_context(project_id)
+    try:
+        states = definition["lifecycle_states"]
+        if state not in states:
+            raise ServiceError(f"State '{state}' is not in this project's "
+                               f"lifecycle", 404)
+        i = states.index(state)
+        later = states[i + 1:]
+        in_progress = []
+        for r in conn.execute(
+                "SELECT t.tag_number, t.equipment_class, t.kks_code, "
+                "t.safety_class, t.install_pct, "
+                "(SELECT MIN(transitioned_at) FROM state_transitions s "
+                " WHERE s.tag_number=t.tag_number AND s.to_state=?) AS entered_at "
+                "FROM tag_register t WHERE t.current_state=? "
+                "ORDER BY t.tag_number", (state, state)):
+            in_progress.append(dict(r))
+        blockers = {}
+        for r in conn.execute(
+                "SELECT tag_number, reason_category, description FROM blockers "
+                "WHERE status='open' AND state=?", (state,)):
+            blockers.setdefault(r["tag_number"], []).append(
+                {"reason_category": r["reason_category"],
+                 "description": r["description"]})
+        for row in in_progress:
+            row["blockers"] = blockers.get(row["tag_number"], [])
+        completed = []
+        if later:
+            q_marks = ",".join("?" * len(later))
+            for r in conn.execute(
+                    f"SELECT t.tag_number, t.equipment_class, t.kks_code, "
+                    f"t.safety_class, t.current_state, "
+                    f"(SELECT MIN(transitioned_at) FROM state_transitions s "
+                    f" WHERE s.tag_number=t.tag_number AND s.from_state=?) AS completed_at "
+                    f"FROM tag_register t WHERE t.current_state IN ({q_marks}) "
+                    f"ORDER BY t.tag_number", (state, *later)):
+                completed.append(dict(r))
+        return {"state": state, "in_progress": in_progress,
+                "completed": completed}
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------- generic rows
 
 # Whitelist of entities accepting generic row inserts, with allowed columns.
@@ -354,10 +548,12 @@ def list_rows(project_id: int, entity: str, limit: int = 200,
               offset: int = 0) -> list[dict]:
     if entity not in set(_INSERTABLE) | {"tag_register", "hold_points",
                                          "state_transitions", "audit_log",
-                                         "tag_attributes"}:
+                                         "tag_attributes", "blockers"}:
         raise ServiceError(f"Unknown entity '{entity}'", 404)
     p, definition, conn = project_context(project_id)
-    if entity not in definition["entities"]:
+    # 'blockers' is exempt from the scope check: the table is added to older
+    # project databases on connect, but their stored definitions predate it.
+    if entity not in definition["entities"] and entity != "blockers":
         conn.close()
         raise ServiceError(f"Entity '{entity}' not in this project's scope")
     rows = conn.execute(

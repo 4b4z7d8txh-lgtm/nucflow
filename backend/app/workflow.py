@@ -30,7 +30,7 @@ _SCOPE_PHASES = {
 # Entity groups always present, plus phase-conditional ones (schema-on-select).
 _BASE_ENTITIES = ["wbs_register", "system_register", "tag_register",
                   "tag_attributes", "documents", "state_transitions",
-                  "hold_points", "kpi_snapshots", "audit_log"]
+                  "hold_points", "blockers", "kpi_snapshots", "audit_log"]
 _PHASE_ENTITIES = {
     "procurement": ["procurement"],
     "logistics": ["site_receipt"],

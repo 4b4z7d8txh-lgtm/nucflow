@@ -66,11 +66,14 @@ def seed_demo(actor: str = "seeder", tag_count: int = 120, seed: int = 42) -> di
         tags.append(tag)
     conn.commit()
 
-    # Advance tags to varied lifecycle depths, releasing hold points on the way.
+    # Advance tags to varied lifecycle depths, releasing hold points on the
+    # way, with backdated transition timestamps so per-item timelines show
+    # realistic stage durations.
     today = date.today()
     for tag in tags:
         depth = rng.randint(0, min(11, len(states)))
         current = None
+        step_date = today - timedelta(days=rng.randint(160, 240))
         for target in states[:depth]:
             hps = conn.execute(
                 "SELECT id, hold_type FROM hold_points WHERE tag_number=? "
@@ -89,15 +92,34 @@ def seed_demo(actor: str = "seeder", tag_count: int = 120, seed: int = 42) -> di
                     (target, tag["tag_number"]))
                 conn.execute(
                     "INSERT INTO state_transitions (tag_number, from_state, "
-                    "to_state, actor, evidence_doc) VALUES (?,?,?,?,?)",
-                    (tag["tag_number"], current, target, actor,
+                    "to_state, transitioned_at, actor, evidence_doc) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (tag["tag_number"], current, target,
+                     f"{step_date} {rng.randint(7, 16):02d}:00:00", actor,
                      f"DOC-{tag['tag_number']}-{target[:6].upper()}"))
                 current = target
+                step_date = min(step_date + timedelta(days=rng.randint(5, 25)),
+                                today)
                 continue
             break
         if current == "installation_in_progress":
             conn.execute("UPDATE tag_register SET install_pct=? WHERE tag_number=?",
                          (rng.choice([30, 55, 85]), tag["tag_number"]))
+    conn.commit()
+
+    # Blockers: the PM has flagged why some items cannot advance.
+    from .config_options import BLOCKER_REASONS
+    reasons = [r["id"] for r in BLOCKER_REASONS]
+    for tag in rng.sample(tags, 14):
+        row = conn.execute(
+            "SELECT current_state FROM tag_register WHERE tag_number=?",
+            (tag["tag_number"],)).fetchone()
+        conn.execute(
+            "INSERT INTO blockers (tag_number, state, reason_category, "
+            "description, raised_by, raised_date) VALUES (?,?,?,?,?,?)",
+            (tag["tag_number"], row["current_state"] or "not_started",
+             rng.choice(reasons), "Demo blocker", "pm-demo",
+             str(today - timedelta(days=rng.randint(1, 30)))))
     conn.commit()
     conn.close()
 

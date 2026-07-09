@@ -76,6 +76,22 @@ Auto-generated per tag from its safety class at tag creation.
 | status | `open → scheduled → witnessed → released` |
 | released_by, released_date | Sign-off record |
 
+### blockers
+Current blocker per item, recorded by the project manager at the item's
+lifecycle stage; drives the blocked-items overview on the dashboard.
+| Column | Notes |
+|---|---|
+| tag_number | FK → tag_register |
+| state | Lifecycle stage the item was at when blocked (`not_started` if none) |
+| reason_category | Taxonomy id: `design_documentation`, `material_delivery`, `predecessor_work`, `resources_labour`, `quality_ncr`, `hold_point_release`, `site_access`, `other` |
+| description | Free-text detail |
+| raised_by, raised_date | Who flagged it, when |
+| status | `open` / `cleared` (cleared rows are kept as history) |
+| cleared_by, cleared_date | Resolution record |
+
+Indexes: `tag_number`, `status`. The table is added to older project
+databases automatically on connect.
+
 ### kpi_snapshots
 Date-stamped progress/EVM/safety snapshots at `plant`, `system` or `tag`
 level: `progress_pct`, `planned_pct`, `earned_value`, `planned_value`,

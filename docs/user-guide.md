@@ -40,7 +40,25 @@ workflow map and the database schema that will be generated:
 - Download the **workflow definition (JSON)** — the machine-readable
   blueprint — or the **migration SQL** for the current version.
 
-## 3. Entering data (Data input tab)
+## 3. Following an item (Item flow tab)
+
+- **Item lifecycle flowchart** — pick a tag (or click a tag number anywhere
+  in the app) to see its complete flow: every stage color-coded with an icon
+  (✓ complete, ▶ in progress, ○ not started, ⚠ blocked) and the start → end
+  date of each stage, taken from the transition audit trail. Open hold points
+  and blockers appear on the stage they sit at, so you see at a glance where
+  the item is and what is holding it.
+- **Blockers** — below the flowchart the project manager can *Report blocker
+  at current stage* (reason category + free-text description) and *Clear* it
+  once resolved. Cleared blockers keep their history for the audit trail.
+- **Project flow** — the same flowchart at project level: each stage shows
+  how many items are currently at it, how many are past it, and how many are
+  blocked there. Click a stage to list the items **at this stage now** (with
+  entry date and blocker reason) and the items that **completed this stage**
+  (with completion date and current position). Tag numbers link back to the
+  per-item flowchart.
+
+## 4. Entering data (Data input tab)
 
 - **Tag register** — every component with its current lifecycle state. The
   *Advance* button moves a tag to its next state; the server asks for the
@@ -55,7 +73,7 @@ workflow map and the database schema that will be generated:
   entity. This is the batch-sync path for contractor data (installation
   progress, test results, KPI snapshots).
 
-## 4. Reading the dashboard (Dashboard tab)
+## 5. Reading the dashboard (Dashboard tab)
 
 - **Hero tile** — plant physical progress, rolled up bottom-up from tag
   state (weighted by tonnes / man-hours / count per equipment class, then by
@@ -70,10 +88,16 @@ workflow map and the database schema that will be generated:
   delivery, expediting alerts), installation (work packages, punch list by
   category), commissioning (turnover packages, functional tests), quality
   (NCRs, TRIR).
-- **Alerts & exceptions** — open SC1/SC2 hold points, safety-class equipment
-  delivery delays, work packages past planned finish.
+- **Blocked items** — tile with the count of items carrying open blockers,
+  and a **Blocked items by reason** chart aggregating the blocker taxonomy
+  (design/documentation, material delivery, predecessor work, resources,
+  quality/NCR, hold point release, site access, other). Stage-level blocker
+  detail lives in the Item flow tab.
+- **Alerts & exceptions** — blocked items (HIGH for SC1/SC2 tags), open
+  SC1/SC2 hold points, safety-class equipment delivery delays, work packages
+  past planned finish.
 
-## 5. Changing the workflow later (Configuration control tab)
+## 6. Changing the workflow later (Configuration control tab)
 
 Workflow maps are under configuration control: create a new version through
 the API (or re-run the wizard selections with a change log), then approve it

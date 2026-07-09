@@ -162,5 +162,8 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 .msg.ok { background: color-mix(in srgb, var(--status-good) 12%, transparent); }
 .msg.err { background: color-mix(in srgb, var(--status-critical) 12%, transparent); }
 .muted { color: var(--muted); font-size: 12px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+datalist { display: none; }
 code.inline { background: var(--page); border: 1px solid var(--border);
               border-radius: 4px; padding: 0 4px; font-size: 12px; }

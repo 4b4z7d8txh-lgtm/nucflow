@@ -259,6 +259,78 @@ def test_version_control_flow(client):
     assert r.status_code == 200
 
 
+def test_tag_timeline_and_flow(client):
+    pid = client.post("/api/projects", json={
+        "selections": SELECTIONS, "actor": "alice"}).json()["project_id"]
+    client.post(f"/api/projects/{pid}/entities/system_register", json={
+        "rows": [{"kks_code": "JEB", "name": "Primary Circuit"}], "actor": "alice"})
+    for tag, safety in (("JEB001PU", "NNS"), ("JEB002PU", "NNS")):
+        client.post(f"/api/projects/{pid}/tags", json={
+            "tag_number": tag, "kks_code": "JEB", "equipment_class": "pump",
+            "safety_class": safety, "actor": "alice"})
+    # advance tag 1 two steps, tag 2 one step
+    for tag, n in (("JEB001PU", 2), ("JEB002PU", 1)):
+        for state in ("ifc_released", "po_placed")[:n]:
+            client.post(f"/api/projects/{pid}/tags/{tag}/transition",
+                        json={"target_state": state, "actor": "bob"})
+
+    # per-item timeline: statuses and dates derived from the audit trail
+    tl = client.get(f"/api/projects/{pid}/tags/JEB001PU/timeline").json()
+    steps = {s["state"]: s for s in tl["steps"]}
+    assert steps["ifc_released"]["status"] == "complete"
+    assert steps["ifc_released"]["started_at"] is not None
+    assert steps["ifc_released"]["finished_at"] is not None
+    assert steps["po_placed"]["status"] == "in_progress"
+    assert steps["po_placed"]["finished_at"] is None
+    assert steps["manufacturing"]["status"] == "not_started"
+    assert client.get(
+        f"/api/projects/{pid}/tags/NOPE/timeline").status_code == 404
+
+    # overall flow: per-stage at/completed counts
+    flow = client.get(f"/api/projects/{pid}/flow").json()
+    stages = {s["state"]: s for s in flow["stages"]}
+    assert stages["ifc_released"] == {
+        "state": "ifc_released", "label": "Engineering released (IFC)",
+        "at": 1, "completed": 1, "blocked": 0}
+    assert stages["po_placed"]["at"] == 1
+
+    # stage occupancy: in-progress vs completed lists
+    occ = client.get(f"/api/projects/{pid}/flow/ifc_released/tags").json()
+    assert [t["tag_number"] for t in occ["in_progress"]] == ["JEB002PU"]
+    assert [t["tag_number"] for t in occ["completed"]] == ["JEB001PU"]
+    assert occ["completed"][0]["completed_at"] is not None
+
+    # blockers: raise, aggregate, timeline visibility, clear
+    r = client.post(f"/api/projects/{pid}/tags/JEB002PU/blockers", json={
+        "reason_category": "material_delivery",
+        "description": "Casing casting delayed at foundry", "actor": "pm"})
+    assert r.status_code == 201
+    bid = r.json()["id"]
+    assert r.json()["state"] == "ifc_released"
+    assert client.post(f"/api/projects/{pid}/tags/JEB002PU/blockers", json={
+        "reason_category": "bogus", "actor": "pm"}).status_code == 400
+
+    flow = client.get(f"/api/projects/{pid}/flow").json()
+    assert {s["state"]: s["blocked"] for s in flow["stages"]}["ifc_released"] == 1
+    tl2 = client.get(f"/api/projects/{pid}/tags/JEB002PU/timeline").json()
+    cur = next(s for s in tl2["steps"] if s["state"] == "ifc_released")
+    assert cur["blockers"][0]["reason_category"] == "material_delivery"
+
+    dash = client.get(f"/api/projects/{pid}/kpi/dashboard").json()
+    assert dash["blockers"]["blocked_tags"] == 1
+    assert dash["blockers"]["by_reason"][0]["reason_category"] == "material_delivery"
+    assert any(a["type"] == "blocked_item" for a in dash["alerts"])
+
+    r = client.patch(f"/api/projects/{pid}/blockers/{bid}",
+                     json={"actor": "pm"})
+    assert r.status_code == 200
+    assert client.patch(f"/api/projects/{pid}/blockers/{bid}",
+                        json={"actor": "pm"}).status_code == 409
+    dash = client.get(f"/api/projects/{pid}/kpi/dashboard").json()
+    assert dash["blockers"]["blocked_tags"] == 0
+    assert dash["blockers"]["cleared_blockers"] == 1
+
+
 def test_seed_demo_and_dashboard(client):
     r = client.post("/api/seed-demo")
     assert r.status_code == 200, r.text
@@ -274,3 +346,12 @@ def test_seed_demo_and_dashboard(client):
     assert isinstance(dash["alerts"], list)
     # state distribution covers full lifecycle order
     assert dash["state_distribution"][0]["state"] == "not_started"
+    # seeded blockers feed the blocked-items overview
+    assert dash["blockers"]["blocked_tags"] > 0
+    assert dash["blockers"]["by_reason"]
+    # seeded timelines carry backdated stage durations
+    flow = client.get(f"/api/projects/{pid}/flow").json()
+    assert flow["total_tags"] == 120
+    busiest = max(flow["stages"], key=lambda s: s["at"])
+    occ = client.get(f"/api/projects/{pid}/flow/{busiest['state']}/tags").json()
+    assert len(occ["in_progress"]) == busiest["at"]

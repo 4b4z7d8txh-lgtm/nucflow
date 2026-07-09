@@ -200,6 +200,54 @@ def list_rows(project_id: int, entity: str,
     return _handle(services.list_rows, project_id, entity, limit, offset)
 
 
+# ------------------------------------------------------------ item flow
+
+@app.get("/api/projects/{project_id}/tags/{tag_number}/timeline",
+         tags=["item-flow"])
+def tag_timeline(project_id: int, tag_number: str):
+    """Per-item flowchart: every lifecycle stage with status
+    (complete/in_progress/not_started), start/end dates, hold points and
+    open blockers."""
+    return _handle(services.tag_timeline, project_id, tag_number)
+
+
+@app.get("/api/projects/{project_id}/flow", tags=["item-flow"])
+def flow_summary(project_id: int):
+    """Overall project flowchart: per-stage counts of items at / completed /
+    blocked."""
+    return _handle(services.flow_summary, project_id)
+
+
+@app.get("/api/projects/{project_id}/flow/{state}/tags", tags=["item-flow"])
+def stage_tags(project_id: int, state: str):
+    """Items currently at one stage (with blockers) and items past it."""
+    return _handle(services.stage_tags, project_id, state)
+
+
+class BlockerIn(BaseModel):
+    reason_category: str
+    description: str = ""
+    actor: str = Field(min_length=1)
+
+
+@app.post("/api/projects/{project_id}/tags/{tag_number}/blockers",
+          status_code=201, tags=["item-flow"])
+def raise_blocker(project_id: int, tag_number: str, body: BlockerIn):
+    """Record the current blocker for an item at its lifecycle stage."""
+    return _handle(services.raise_blocker, project_id, tag_number,
+                   body.reason_category, body.description, body.actor)
+
+
+class BlockerClear(BaseModel):
+    actor: str = Field(min_length=1)
+
+
+@app.patch("/api/projects/{project_id}/blockers/{blocker_id}",
+           tags=["item-flow"])
+def clear_blocker(project_id: int, blocker_id: int, body: BlockerClear):
+    return _handle(services.clear_blocker, project_id, blocker_id, body.actor)
+
+
 # ------------------------------------------------------------ dashboard
 
 @app.get("/api/projects/{project_id}/kpi/progress", tags=["dashboard"])
@@ -239,6 +287,7 @@ def kpi_dashboard(project_id: int):
                             if "installation" in definition["entities"] else None,
             "commissioning": kpi.commissioning_kpis(conn, definition),
             "quality_safety": kpi.quality_safety_kpis(conn),
+            "blockers": kpi.blocker_kpis(conn),
             "state_distribution": kpi.state_distribution(conn),
             "alerts": kpi.alerts(conn, definition),
         }
