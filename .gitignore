@@ -5,3 +5,6 @@ __pycache__/
 node_modules/
 migrations/*.sql
 !migrations/demo_npp_unit_1_v001.sql
+
+# Static demo (regenerate with tools/build_static_demo.py)
+demo/nucflow-demo.html
